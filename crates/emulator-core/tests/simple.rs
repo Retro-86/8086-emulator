@@ -1,3 +1,7 @@
+use emulator_core::controller::floppy_disk::FloppyDiskController;
+use emulator_core::controller::keyboard::KeyboardController;
+use emulator_core::controller::serial::Serial;
+use emulator_core::controller::timer::ProgrammableIntervalTimer;
 use emulator_core::machine::Machine;
 use emulator_core::video::{AdapterKind, VideoAdapter};
 use emulator_core::{
@@ -22,7 +26,15 @@ fn simple_test() {
     let pic = ProgrammableInterruptController::new();
     let video_adapter = VideoAdapter::new(AdapterKind::Monochrome);
 
-    let bus = Bus::new(memory, pic, video_adapter);
+    let bus = Bus::new(
+        memory,
+        ProgrammableInterruptController::new(),
+        VideoAdapter::new(AdapterKind::Monochrome),
+        Serial::new(),
+        ProgrammableIntervalTimer::new(),
+        KeyboardController::new(),
+        FloppyDiskController::new()
+    );
 
     let mut cpu = Cpu::new();
     cpu.reset();

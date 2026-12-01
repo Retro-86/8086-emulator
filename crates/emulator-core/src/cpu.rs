@@ -311,7 +311,7 @@ impl Cpu {
 
     pub fn step(&mut self, bus: &mut Bus) {
         if self.can_accept_interrupt() {
-            if let Some(vector) = bus.acknowledge_interrupt() {
+            if let Some(vector) = bus.pic.acknowledge() {
                 self.handle_interrupt(bus, vector);
             }
         }

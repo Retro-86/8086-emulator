@@ -1,7 +1,11 @@
+use emulator_core::controller::floppy_disk::FloppyDiskController;
+use emulator_core::controller::keyboard::KeyboardController;
+use emulator_core::controller::serial::Serial;
+use emulator_core::controller::timer::ProgrammableIntervalTimer;
 use emulator_core::video::{AdapterKind, VideoAdapter};
 use emulator_core::{
     bus::Bus,
-    controller::interrupt::ProgrammableInterruptController as Pic,
+    controller::interrupt::ProgrammableInterruptController,
     cpu::{
         register::{PointerRegisterKind, WordSharedRegisterKind},
         Cpu,
@@ -44,8 +48,12 @@ fn software_interrupt_and_restore_state() {
 
     let bus = Bus::new(
         memory,
-        Pic::new(),
+        ProgrammableInterruptController::new(),
         VideoAdapter::new(AdapterKind::Monochrome),
+        Serial::new(),
+        ProgrammableIntervalTimer::new(),
+        KeyboardController::new(),
+        FloppyDiskController::new()
     );
 
     let mut machine = Machine::new(cpu, bus);
@@ -75,7 +83,7 @@ fn software_interrupt_and_restore_state() {
 
 #[test]
 fn priority_and_end_of_interrupt() {
-    let mut pic = Pic::new();
+    let mut pic = ProgrammableInterruptController::new();
 
     pic.write(0x20, 0x13);
     pic.write(0x21, 0x20);
@@ -105,8 +113,12 @@ fn hardware_interrupt_reaches_guest_handler() {
 
     let mut bus = Bus::new(
         memory,
-        Pic::new(),
+        ProgrammableInterruptController::new(),
         VideoAdapter::new(AdapterKind::Monochrome),
+        Serial::new(),
+        ProgrammableIntervalTimer::new(),
+        KeyboardController::new(),
+        FloppyDiskController::new()
     );
 
     bus.write_byte_to_port(0x20, 0x13);
@@ -114,7 +126,7 @@ fn hardware_interrupt_reaches_guest_handler() {
     bus.write_byte_to_port(0x21, 0x01);
     bus.write_byte_to_port(0x21, 0xFD);
 
-    bus.request_interrupt(1);
+    bus.pic.request(1);
 
     let mut cpu = Cpu::new();
     cpu.reset();
