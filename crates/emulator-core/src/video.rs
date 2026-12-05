@@ -13,24 +13,38 @@ impl ColorGraphicsAdapter {
 }
 
 #[derive(Debug)]
-pub struct VideoGraphicsArray {}
+pub struct VideoGraphicsArrayAdapter {}
 
-impl VideoGraphicsArray {
+impl VideoGraphicsArrayAdapter {
     pub fn write(&mut self, port: u16, value: u8) {}
 }
 
-#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
-    Monochrome,
-    Colored,
-    Vga,
+    Monochrome = 1,
+    Colored = 2,
+    Vga = 3,
+}
+
+impl TryFrom<u8> for AdapterKind {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::Monochrome),
+            2 => Ok(Self::Colored),
+            3 => Ok(Self::Vga),
+            _ => Err(()),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub enum Adapter {
     Monochrome(MonochromeDisplayAdapter),
     Colored(ColorGraphicsAdapter),
-    Vga(VideoGraphicsArray),
+    Vga(VideoGraphicsArrayAdapter),
 }
 
 impl Adapter {
@@ -38,7 +52,7 @@ impl Adapter {
         match kind {
             AdapterKind::Monochrome => Self::Monochrome(MonochromeDisplayAdapter {}),
             AdapterKind::Colored => Self::Colored(ColorGraphicsAdapter {}),
-            AdapterKind::Vga => Self::Vga(VideoGraphicsArray {}),
+            AdapterKind::Vga => Self::Vga(VideoGraphicsArrayAdapter {}),
         }
     }
 }
@@ -55,8 +69,8 @@ impl VideoAdapter {
         }
     }
 
-    pub fn change_adapter(&mut self, adapter: Adapter) {
-        self.adapter = adapter;
+    pub fn change_adapter(&mut self, adapter_kind: AdapterKind) {
+        self.adapter = Adapter::new(adapter_kind);
     }
 }
 
