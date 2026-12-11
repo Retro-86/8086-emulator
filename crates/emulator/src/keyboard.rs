@@ -1,24 +1,6 @@
-use std::io::{self, Read};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
+use gpui_kit::Keystroke;
 
-pub fn read_scan_codes() -> Receiver<[u8; 2]> {
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
-        for byte in io::stdin().lock().bytes().flatten() {
-            if let Some(scan_code) = ascii_to_scan_code(byte) {
-                if sender.send([scan_code, scan_code | 0x80]).is_err() {
-                    break;
-                }
-            }
-        }
-    });
-
-    receiver
-}
-
-fn ascii_to_scan_code(byte: u8) -> Option<u8> {
+pub fn ascii_to_scan_code(byte: u8) -> Option<u8> {
     Some(match byte.to_ascii_lowercase() {
         b'`' | b'~' => 0x29,
         b'1' | b'!' => 0x02,
@@ -79,4 +61,28 @@ fn ascii_to_scan_code(byte: u8) -> Option<u8> {
 
         _ => return None,
     })
+}
+
+pub fn single_ascii_byte(string: &str) -> Option<u8> {
+    let bytes = string.as_bytes();
+    (bytes.len() == 1 && bytes[0].is_ascii()).then_some(bytes[0])
+}
+
+pub fn keystroke_to_ascii(keystroke: &Keystroke) -> Option<u8> {
+    if let Some(byte) = keystroke
+        .key_char
+        .as_deref()
+        .and_then(single_ascii_byte)
+    {
+        return Some(byte);
+    }
+
+    match keystroke.key.as_str() {
+        "escape" => Some(0x1B),
+        "backspace" => Some(0x08),
+        "tab" => Some(0x09),
+        "enter" => Some(b'\r'),
+        "space" => Some(b' '),
+        other => single_ascii_byte(other),
+    }
 }

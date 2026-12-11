@@ -1,4 +1,5 @@
 mod keyboard;
+pub mod gui;
 
 use emulator_core::bus::Bus;
 use emulator_core::controller::floppy_disk::{self, FloppyDiskController};
@@ -11,6 +12,13 @@ use emulator_core::machine::Machine;
 use emulator_core::memory::Memory;
 use emulator_core::video::{AdapterKind, VideoAdapter};
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::thread::JoinHandle;
+
+pub enum Commands {
+    ScanCode(u8),
+}
 
 fn main() {
     let memory = Memory::new();
@@ -21,6 +29,7 @@ fn main() {
     let keyboard_controller = KeyboardController::new();
     let floppy_disk_controller = FloppyDiskController::new();
 
+    let cpu = Cpu::new();
     let bus = Bus::new(
         memory,
         pic,
@@ -30,7 +39,6 @@ fn main() {
         keyboard_controller,
         floppy_disk_controller,
     );
-    let cpu = Cpu::new();
 
     let mut machine = Machine::new(cpu, bus);
     machine
@@ -40,12 +48,29 @@ fn main() {
     let bios_image_path = Path::new("resources/bios.bin");
     machine.initialize(bios_image_path);
 
-    let scan_codes = keyboard::read_scan_codes();
-    loop {
-        for scan_code in scan_codes.try_iter().flatten() {
-            machine.push_scan_code(scan_code);
-        }
+    let (emulator_thread_sender, _emulator_thread_handle) = run_emulation_loop(machine);
 
-        machine.step();
-    }
+    gui::create_window(emulator_thread_sender);
+}
+
+pub fn run_emulation_loop(mut machine: Machine) -> (mpsc::Sender<Commands>, JoinHandle<()>) {
+    const BATCH_SIZE: usize = 128;
+
+    let (sender, receiver) = mpsc::channel::<Commands>();
+
+    let handle = thread::spawn(move || {
+        loop {
+            for command in receiver.try_iter() {
+                match command {
+                    Commands::ScanCode(code) => machine.push_scan_code(code),
+                }
+            }
+
+            for _ in 0..=BATCH_SIZE {
+            machine.step();
+            }
+        }
+    });
+
+    (sender, handle)
 }
