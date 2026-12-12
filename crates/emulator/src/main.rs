@@ -2,7 +2,7 @@ mod keyboard;
 pub mod gui;
 
 use emulator_core::bus::Bus;
-use emulator_core::controller::floppy_disk::{self, FloppyDiskController};
+use emulator_core::controller::floppy_disk::FloppyDiskController;
 use emulator_core::controller::interrupt::ProgrammableInterruptController;
 use emulator_core::controller::keyboard::KeyboardController;
 use emulator_core::controller::serial::Serial;

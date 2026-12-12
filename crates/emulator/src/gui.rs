@@ -1,18 +1,42 @@
 use crate::keyboard::ascii_to_scan_code;
 use crate::{Commands, keyboard};
-use gpui_kit::{application, assets, div, init, open_window, App, AppContext, Context, IntoElement, Render, TaskExt, Window, WindowBounds, WindowOptions, Bounds, point, px, size};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::{
+    AnyElement, AppContext, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Render, Styled, TaskExt, Window, WindowBounds,
+    WindowOptions, application, assets, div, init, open_window, point, px, size,
+};
 use std::sync::mpsc::Sender;
 
-struct Application;
+struct Application {
+    tabs: Vec<Box<dyn TabWithContent>>,
+    selected_tab: usize,
+}
 
 impl Render for Application {
-    fn render(&mut self, _window: &mut Window, _context: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
+        let tabs = TabBar::new("view-tab-bar")
+            .underline()
+            .selected_index(self.selected_tab)
+            .children(self.tabs.iter().map(|page| Tab::new().label(page.label())))
+            .on_click(context.listener(|this, index, _, context| {
+                this.selected_tab = *index;
+                context.notify();
+            }));
+
+        let content = self.tabs.get(self.selected_tab).map(|page| page.render());
+
         div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().flex_1().min_h_0().children(content))
     }
 }
 
 pub fn create_window(emulator_thread_sender: Sender<Commands>) {
-    application().with_assets(assets::Assets).run(|context| {
+    application().with_assets(assets::Assets).run(move |context| {
         init(context);
 
         let mut window_options = WindowOptions::default();
@@ -22,31 +46,77 @@ pub fn create_window(emulator_thread_sender: Sender<Commands>) {
             size: size(px(320.0), px(240.0)),
         }));
 
-        open_window(window_options, context, |window, context| {
-            create_input_handler(window, context, emulator_thread_sender);
+        let serial_tab = context.new(|context| {
+            SerialTab::new(context.focus_handle(), emulator_thread_sender.clone())
+        });
 
-            context.new(|_| Application)
+        let tabs: Vec<Box<dyn TabWithContent>> = vec![Box::new(serial_tab)];
+
+        open_window(window_options, context, |_window, context| {
+            context.new(|_| Application {
+                selected_tab: 0,
+                tabs,
+            })
         })
         .detach_and_log_err(context);
     })
 }
 
-pub fn create_input_handler(window: &mut Window, context: &mut App, sender: Sender<Commands>) {
-    let window_handle = window.window_handle();
+trait TabWithContent {
+    fn label(&self) -> String;
+    fn render(&self) -> AnyElement;
+}
 
-    context
-        .intercept_keystrokes(move |event, window, context| {
-            if window.window_handle() != window_handle {
-                return;
-            }
+pub struct SerialTab {
+    focus_handle: FocusHandle,
+    sender: Sender<Commands>,
+}
 
-            if let Some(scan_code) =
-                keyboard::keystroke_to_ascii(&event.keystroke).and_then(ascii_to_scan_code)
-            {
-                sender.send(Commands::ScanCode(scan_code)).unwrap();
-            }
+impl SerialTab {
+    pub fn new(focus_handle: FocusHandle, sender: Sender<Commands>) -> Self {
+        Self {
+            focus_handle,
+            sender,
+        }
+    }
 
+    fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        context: &mut Context<Self>,
+    ) {
+        if let Some(scan_code) =
+            keyboard::keystroke_to_ascii(&event.keystroke).and_then(ascii_to_scan_code)
+        {
+            let _ = self.sender.send(Commands::ScanCode(scan_code));
             context.stop_propagation();
-        })
-        .detach();
+        }
+    }
+}
+
+impl Render for SerialTab {
+    fn render(&mut self, _window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("serial-view")
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(context.listener(Self::on_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                context.listener(|this, _, window, context| {
+                    this.focus_handle.focus(window, context);
+                }),
+            )
+    }
+}
+
+impl TabWithContent for Entity<SerialTab> {
+    fn label(&self) -> String {
+        "Serial".to_string()
+    }
+
+    fn render(&self) -> AnyElement {
+        self.clone().into_any_element()
+    }
 }
