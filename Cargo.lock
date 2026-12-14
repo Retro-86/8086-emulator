@@ -1420,6 +1420,16 @@ dependencies = [
 name = "emulator"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
+ "emulator-app",
+ "emulator-core",
+]
+
+[[package]]
+name = "emulator-app"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
  "emulator-core",
  "gpui-kit",
 ]

@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="486" onload="init(evt)" viewBox="0 0 1200 486" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="486" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">Flame Graph</text><text id="details" fill="rgb(0,0,0)" x="10" y="469.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="469.00"> </text><svg id="frames" x="10" width="1180" total_samples="215329"><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (285 samples, 0.13%)</title><rect x="4.8688%" y="165" width="0.1324%" height="15" fill="rgb(227,0,7)" fg:x="10484" fg:w="285"/><text x="5.1188%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (565 samples, 0.26%)</title><rect x="5.0012%" y="133" width="0.2624%" height="15" fill="rgb(217,0,24)" fg:x="10769" fg:w="565"/><text x="5.2512%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::execute (5,523 samples, 2.56%)</title><rect x="2.9490%" y="197" width="2.5649%" height="15" fill="rgb(221,193,54)" fg:x="6350" fg:w="5523"/><text x="3.1990%" y="207.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::jump::relative (2,348 samples, 1.09%)</title><rect x="4.4235%" y="181" width="1.0904%" height="15" fill="rgb(248,212,6)" fg:x="9525" fg:w="2348"/><text x="4.6735%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_sign_extended_byte (1,104 samples, 0.51%)</title><rect x="5.0012%" y="165" width="0.5127%" height="15" fill="rgb(208,68,35)" fg:x="10769" fg:w="1104"/><text x="5.2512%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (1,104 samples, 0.51%)</title><rect x="5.0012%" y="149" width="0.5127%" height="15" fill="rgb(232,128,0)" fg:x="10769" fg:w="1104"/><text x="5.2512%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (534 samples, 0.25%)</title><rect x="5.2659%" y="133" width="0.2480%" height="15" fill="rgb(207,160,47)" fg:x="11339" fg:w="534"/><text x="5.5159%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_byte_from_memory (858 samples, 0.40%)</title><rect x="5.6356%" y="181" width="0.3985%" height="15" fill="rgb(228,23,34)" fg:x="12135" fg:w="858"/><text x="5.8856%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (858 samples, 0.40%)</title><rect x="5.6356%" y="165" width="0.3985%" height="15" fill="rgb(218,30,26)" fg:x="12135" fg:w="858"/><text x="5.8856%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (847 samples, 0.39%)</title><rect x="5.6407%" y="149" width="0.3934%" height="15" fill="rgb(220,122,19)" fg:x="12146" fg:w="847"/><text x="5.8907%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (847 samples, 0.39%)</title><rect x="5.6407%" y="133" width="0.3934%" height="15" fill="rgb(250,228,42)" fg:x="12146" fg:w="847"/><text x="5.8907%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (847 samples, 0.39%)</title><rect x="5.6407%" y="117" width="0.3934%" height="15" fill="rgb(240,193,28)" fg:x="12146" fg:w="847"/><text x="5.8907%" y="127.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::iter::range::impl$6::next(core::ops::range::Range (11,777 samples, 5.47%)</title><rect x="0.6158%" y="277" width="5.4693%" height="15" fill="rgb(216,20,37)" fg:x="1326" fg:w="11777"/><text x="0.8658%" y="287.50">emulato..</text></g><g><title>emulator-f056c06a911d6e41.exe`core::iter::range::impl$5::spec_next(core::ops::range::Range (11,777 samples, 5.47%)</title><rect x="0.6158%" y="261" width="5.4693%" height="15" fill="rgb(206,188,39)" fg:x="1326" fg:w="11777"/><text x="0.8658%" y="271.50">emulato..</text></g><g><title>emulator-f056c06a911d6e41.exe`core::cmp::impls::impl$66::lt (11,777 samples, 5.47%)</title><rect x="0.6158%" y="245" width="5.4693%" height="15" fill="rgb(217,207,13)" fg:x="1326" fg:w="11777"/><text x="0.8658%" y="255.50">emulato..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::machine::Machine::step (11,771 samples, 5.47%)</title><rect x="0.6186%" y="229" width="5.4665%" height="15" fill="rgb(231,73,38)" fg:x="1332" fg:w="11771"/><text x="0.8686%" y="239.50">emulato..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::step (10,025 samples, 4.66%)</title><rect x="1.4294%" y="213" width="4.6557%" height="15" fill="rgb(225,20,46)" fg:x="3078" fg:w="10025"/><text x="1.6794%" y="223.50">emula..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (1,230 samples, 0.57%)</title><rect x="5.5139%" y="197" width="0.5712%" height="15" fill="rgb(210,31,41)" fg:x="11873" fg:w="1230"/><text x="5.7639%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (110 samples, 0.05%)</title><rect x="6.0340%" y="181" width="0.0511%" height="15" fill="rgb(221,200,47)" fg:x="12993" fg:w="110"/><text x="6.2840%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::add::register_to_operand (893 samples, 0.41%)</title><rect x="38.4542%" y="229" width="0.4147%" height="15" fill="rgb(226,26,5)" fg:x="82803" fg:w="893"/><text x="38.7042%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operand::impl$13::add(enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$ (7,078 samples, 3.29%)</title><rect x="40.1288%" y="197" width="3.2871%" height="15" fill="rgb(249,33,26)" fg:x="86409" fg:w="7078"/><text x="40.3788%" y="207.50">emu..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::read(enum2$ (5,453 samples, 2.53%)</title><rect x="40.8835%" y="181" width="2.5324%" height="15" fill="rgb(235,183,28)" fg:x="88034" fg:w="5453"/><text x="41.1335%" y="191.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::get_word_register (2,001 samples, 0.93%)</title><rect x="42.4866%" y="165" width="0.9293%" height="15" fill="rgb(221,5,38)" fg:x="91486" fg:w="2001"/><text x="42.7366%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::get_word (1,167 samples, 0.54%)</title><rect x="42.8739%" y="149" width="0.5420%" height="15" fill="rgb(247,18,42)" fg:x="92320" fg:w="1167"/><text x="43.1239%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_flag (1,514 samples, 0.70%)</title><rect x="43.8473%" y="181" width="0.7031%" height="15" fill="rgb(241,131,45)" fg:x="94416" fg:w="1514"/><text x="44.0973%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::increment::increment(emulator::cpu::Cpu*, enum2$ (17,380 samples, 8.07%)</title><rect x="40.1288%" y="213" width="8.0714%" height="15" fill="rgb(249,31,29)" fg:x="86409" fg:w="17380"/><text x="40.3788%" y="223.50">emulator-f0..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::increment::update_flags(emulator::cpu::Cpu*, enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$ (10,302 samples, 4.78%)</title><rect x="43.4159%" y="197" width="4.7843%" height="15" fill="rgb(225,111,53)" fg:x="93487" fg:w="10302"/><text x="43.6659%" y="207.50">emulat..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::flag::update_result_flags(emulator::cpu::Cpu*, enum2$ (7,859 samples, 3.65%)</title><rect x="44.5504%" y="181" width="3.6498%" height="15" fill="rgb(238,160,17)" fg:x="95930" fg:w="7859"/><text x="44.8004%" y="191.50">emul..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_flag (1,698 samples, 0.79%)</title><rect x="47.4116%" y="165" width="0.7886%" height="15" fill="rgb(214,148,48)" fg:x="102091" fg:w="1698"/><text x="47.6616%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::increment::word_register (22,852 samples, 10.61%)</title><rect x="38.8703%" y="229" width="10.6126%" height="15" fill="rgb(232,36,49)" fg:x="83699" fg:w="22852"/><text x="39.1203%" y="239.50">emulator-f056c0..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::write(enum2$&lt;emulator::cpu::operand::Operand&gt;, emulator::cpu::Cpu*, emulator::bus::Bus*, enum2$ (2,762 samples, 1.28%)</title><rect x="48.2002%" y="213" width="1.2827%" height="15" fill="rgb(209,103,24)" fg:x="103789" fg:w="2762"/><text x="48.4502%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_word_register (963 samples, 0.45%)</title><rect x="49.0357%" y="197" width="0.4472%" height="15" fill="rgb(229,88,8)" fg:x="105588" fg:w="963"/><text x="49.2857%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::set_word (958 samples, 0.44%)</title><rect x="49.0380%" y="181" width="0.4449%" height="15" fill="rgb(213,181,19)" fg:x="105593" fg:w="958"/><text x="49.2880%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::new (903 samples, 0.42%)</title><rect x="50.6750%" y="213" width="0.4194%" height="15" fill="rgb(254,191,54)" fg:x="109118" fg:w="903"/><text x="50.9250%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (91 samples, 0.04%)</title><rect x="51.1143%" y="197" width="0.0423%" height="15" fill="rgb(241,83,37)" fg:x="110064" fg:w="91"/><text x="51.3643%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (1,064 samples, 0.49%)</title><rect x="51.0944%" y="213" width="0.4941%" height="15" fill="rgb(233,36,39)" fg:x="110021" fg:w="1064"/><text x="51.3444%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (917 samples, 0.43%)</title><rect x="51.1626%" y="197" width="0.4259%" height="15" fill="rgb(226,3,54)" fg:x="110168" fg:w="917"/><text x="51.4126%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_word_from_memory (5,694 samples, 2.64%)</title><rect x="52.3446%" y="197" width="2.6443%" height="15" fill="rgb(245,192,40)" fg:x="112713" fg:w="5694"/><text x="52.5946%" y="207.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_word (5,694 samples, 2.64%)</title><rect x="52.3446%" y="181" width="2.6443%" height="15" fill="rgb(238,167,29)" fg:x="112713" fg:w="5694"/><text x="52.5946%" y="191.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (1,696 samples, 0.79%)</title><rect x="54.2012%" y="165" width="0.7876%" height="15" fill="rgb(232,182,51)" fg:x="116711" fg:w="1696"/><text x="54.4512%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (1,694 samples, 0.79%)</title><rect x="54.2022%" y="149" width="0.7867%" height="15" fill="rgb(231,60,39)" fg:x="116713" fg:w="1694"/><text x="54.4522%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (1,694 samples, 0.79%)</title><rect x="54.2022%" y="133" width="0.7867%" height="15" fill="rgb(208,69,12)" fg:x="116713" fg:w="1694"/><text x="54.4522%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (1,694 samples, 0.79%)</title><rect x="54.2022%" y="117" width="0.7867%" height="15" fill="rgb(235,93,37)" fg:x="116713" fg:w="1694"/><text x="54.4522%" y="127.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (1,448 samples, 0.67%)</title><rect x="58.7715%" y="101" width="0.6725%" height="15" fill="rgb(213,116,39)" fg:x="126552" fg:w="1448"/><text x="59.0215%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_byte_from_memory (199 samples, 0.09%)</title><rect x="59.4439%" y="101" width="0.0924%" height="15" fill="rgb(222,207,29)" fg:x="128000" fg:w="199"/><text x="59.6939%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (199 samples, 0.09%)</title><rect x="59.4439%" y="85" width="0.0924%" height="15" fill="rgb(206,96,30)" fg:x="128000" fg:w="199"/><text x="59.6939%" y="95.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (171 samples, 0.08%)</title><rect x="59.4569%" y="69" width="0.0794%" height="15" fill="rgb(218,138,4)" fg:x="128028" fg:w="171"/><text x="59.7069%" y="79.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (171 samples, 0.08%)</title><rect x="59.4569%" y="53" width="0.0794%" height="15" fill="rgb(250,191,14)" fg:x="128028" fg:w="171"/><text x="59.7069%" y="63.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (171 samples, 0.08%)</title><rect x="59.4569%" y="37" width="0.0794%" height="15" fill="rgb(239,60,40)" fg:x="128028" fg:w="171"/><text x="59.7069%" y="47.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (432 samples, 0.20%)</title><rect x="59.5363%" y="101" width="0.2006%" height="15" fill="rgb(206,27,48)" fg:x="128199" fg:w="432"/><text x="59.7863%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::effective_address (6,325 samples, 2.94%)</title><rect x="56.8182%" y="165" width="2.9374%" height="15" fill="rgb(225,35,8)" fg:x="122346" fg:w="6325"/><text x="57.0682%" y="175.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_displacement (5,548 samples, 2.58%)</title><rect x="57.1790%" y="149" width="2.5765%" height="15" fill="rgb(250,213,24)" fg:x="123123" fg:w="5548"/><text x="57.4290%" y="159.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_word (5,548 samples, 2.58%)</title><rect x="57.1790%" y="133" width="2.5765%" height="15" fill="rgb(247,123,22)" fg:x="123123" fg:w="5548"/><text x="57.4290%" y="143.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (4,788 samples, 2.22%)</title><rect x="57.5320%" y="117" width="2.2236%" height="15" fill="rgb(231,138,38)" fg:x="123883" fg:w="4788"/><text x="57.7820%" y="127.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SegmentRegisters::get (40 samples, 0.02%)</title><rect x="59.7370%" y="101" width="0.0186%" height="15" fill="rgb(231,145,46)" fg:x="128631" fg:w="40"/><text x="59.9870%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (505 samples, 0.23%)</title><rect x="59.7555%" y="165" width="0.2345%" height="15" fill="rgb(251,118,11)" fg:x="128671" fg:w="505"/><text x="60.0055%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::read(enum2$ (18,282 samples, 8.49%)</title><rect x="51.5885%" y="213" width="8.4903%" height="15" fill="rgb(217,147,25)" fg:x="111085" fg:w="18282"/><text x="51.8385%" y="223.50">emulator-f05..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::operand (10,960 samples, 5.09%)</title><rect x="54.9889%" y="197" width="5.0899%" height="15" fill="rgb(247,81,37)" fg:x="118407" fg:w="10960"/><text x="55.2389%" y="207.50">emulat..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address_from_addressing_mode (7,711 samples, 3.58%)</title><rect x="56.4977%" y="181" width="3.5810%" height="15" fill="rgb(209,12,38)" fg:x="121656" fg:w="7711"/><text x="56.7477%" y="191.50">emul..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;core::option::Option&lt;emulator::cpu::register::SegmentRegisterKind&gt; &gt;::unwrap_or_else(enum2$&lt;core::option::Option (173 samples, 0.08%)</title><rect x="59.9984%" y="165" width="0.0803%" height="15" fill="rgb(227,1,9)" fg:x="129194" fg:w="173"/><text x="60.2484%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::impl$3::physical_address_from_addressing_mode::closure$0 (173 samples, 0.08%)</title><rect x="59.9984%" y="149" width="0.0803%" height="15" fill="rgb(248,47,43)" fg:x="129194" fg:w="173"/><text x="60.2484%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::get_segment_register_kind (173 samples, 0.08%)</title><rect x="59.9984%" y="133" width="0.0803%" height="15" fill="rgb(221,10,30)" fg:x="129194" fg:w="173"/><text x="60.2484%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::mov::operand_to_register (23,706 samples, 11.01%)</title><rect x="49.4829%" y="229" width="11.0092%" height="15" fill="rgb(210,229,1)" fg:x="106551" fg:w="23706"/><text x="49.7329%" y="239.50">emulator-f056c06..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::write(enum2$&lt;emulator::cpu::operand::Operand&gt;, emulator::cpu::Cpu*, emulator::bus::Bus*, enum2$ (890 samples, 0.41%)</title><rect x="60.0788%" y="213" width="0.4133%" height="15" fill="rgb(222,148,37)" fg:x="129367" fg:w="890"/><text x="60.3288%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_word_register (890 samples, 0.41%)</title><rect x="60.0788%" y="197" width="0.4133%" height="15" fill="rgb(234,67,33)" fg:x="129367" fg:w="890"/><text x="60.3288%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::set_word (30 samples, 0.01%)</title><rect x="60.4782%" y="181" width="0.0139%" height="15" fill="rgb(247,98,35)" fg:x="130227" fg:w="30"/><text x="60.7282%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::new (986 samples, 0.46%)</title><rect x="61.6698%" y="213" width="0.4579%" height="15" fill="rgb(247,138,52)" fg:x="132793" fg:w="986"/><text x="61.9198%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (167 samples, 0.08%)</title><rect x="62.1314%" y="197" width="0.0776%" height="15" fill="rgb(213,79,30)" fg:x="133787" fg:w="167"/><text x="62.3814%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_byte_from_memory (25 samples, 0.01%)</title><rect x="62.2090%" y="197" width="0.0116%" height="15" fill="rgb(246,177,23)" fg:x="133954" fg:w="25"/><text x="62.4590%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (25 samples, 0.01%)</title><rect x="62.2090%" y="181" width="0.0116%" height="15" fill="rgb(230,62,27)" fg:x="133954" fg:w="25"/><text x="62.4590%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (24 samples, 0.01%)</title><rect x="62.2095%" y="165" width="0.0111%" height="15" fill="rgb(216,154,8)" fg:x="133955" fg:w="24"/><text x="62.4595%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (24 samples, 0.01%)</title><rect x="62.2095%" y="149" width="0.0111%" height="15" fill="rgb(244,35,45)" fg:x="133955" fg:w="24"/><text x="62.4595%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (24 samples, 0.01%)</title><rect x="62.2095%" y="133" width="0.0111%" height="15" fill="rgb(251,115,12)" fg:x="133955" fg:w="24"/><text x="62.4595%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (1,074 samples, 0.50%)</title><rect x="62.1277%" y="213" width="0.4988%" height="15" fill="rgb(240,54,50)" fg:x="133779" fg:w="1074"/><text x="62.3777%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (874 samples, 0.41%)</title><rect x="62.2206%" y="197" width="0.4059%" height="15" fill="rgb(233,84,52)" fg:x="133979" fg:w="874"/><text x="62.4706%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (2,092 samples, 0.97%)</title><rect x="66.4160%" y="101" width="0.9715%" height="15" fill="rgb(207,117,47)" fg:x="143013" fg:w="2092"/><text x="66.6660%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_byte_from_memory (218 samples, 0.10%)</title><rect x="67.3876%" y="101" width="0.1012%" height="15" fill="rgb(249,43,39)" fg:x="145105" fg:w="218"/><text x="67.6376%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (218 samples, 0.10%)</title><rect x="67.3876%" y="85" width="0.1012%" height="15" fill="rgb(209,38,44)" fg:x="145105" fg:w="218"/><text x="67.6376%" y="95.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (207 samples, 0.10%)</title><rect x="67.3927%" y="69" width="0.0961%" height="15" fill="rgb(236,212,23)" fg:x="145116" fg:w="207"/><text x="67.6427%" y="79.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (207 samples, 0.10%)</title><rect x="67.3927%" y="53" width="0.0961%" height="15" fill="rgb(242,79,21)" fg:x="145116" fg:w="207"/><text x="67.6427%" y="63.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (207 samples, 0.10%)</title><rect x="67.3927%" y="37" width="0.0961%" height="15" fill="rgb(211,96,35)" fg:x="145116" fg:w="207"/><text x="67.6427%" y="47.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (205 samples, 0.10%)</title><rect x="67.4888%" y="101" width="0.0952%" height="15" fill="rgb(253,215,40)" fg:x="145323" fg:w="205"/><text x="67.7388%" y="111.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::effective_address (6,781 samples, 3.15%)</title><rect x="64.4405%" y="165" width="3.1491%" height="15" fill="rgb(211,81,21)" fg:x="138759" fg:w="6781"/><text x="64.6905%" y="175.50">emu..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_displacement (5,948 samples, 2.76%)</title><rect x="64.8273%" y="149" width="2.7623%" height="15" fill="rgb(208,190,38)" fg:x="139592" fg:w="5948"/><text x="65.0773%" y="159.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_word (5,948 samples, 2.76%)</title><rect x="64.8273%" y="133" width="2.7623%" height="15" fill="rgb(235,213,38)" fg:x="139592" fg:w="5948"/><text x="65.0773%" y="143.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (5,175 samples, 2.40%)</title><rect x="65.1863%" y="117" width="2.4033%" height="15" fill="rgb(237,122,38)" fg:x="140365" fg:w="5175"/><text x="65.4363%" y="127.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (523 samples, 0.24%)</title><rect x="67.5896%" y="165" width="0.2429%" height="15" fill="rgb(244,218,35)" fg:x="145540" fg:w="523"/><text x="67.8396%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::operand (11,310 samples, 5.25%)</title><rect x="62.6330%" y="197" width="5.2524%" height="15" fill="rgb(240,68,47)" fg:x="134867" fg:w="11310"/><text x="62.8830%" y="207.50">emulat..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address_from_addressing_mode (8,215 samples, 3.82%)</title><rect x="64.0703%" y="181" width="3.8151%" height="15" fill="rgb(210,16,53)" fg:x="137962" fg:w="8215"/><text x="64.3203%" y="191.50">emul..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;core::option::Option&lt;emulator::cpu::register::SegmentRegisterKind&gt; &gt;::unwrap_or_else(enum2$&lt;core::option::Option (109 samples, 0.05%)</title><rect x="67.8348%" y="165" width="0.0506%" height="15" fill="rgb(235,124,12)" fg:x="146068" fg:w="109"/><text x="68.0848%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::impl$3::physical_address_from_addressing_mode::closure$0 (109 samples, 0.05%)</title><rect x="67.8348%" y="149" width="0.0506%" height="15" fill="rgb(224,169,11)" fg:x="146068" fg:w="109"/><text x="68.0848%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::get_segment_register_kind (109 samples, 0.05%)</title><rect x="67.8348%" y="133" width="0.0506%" height="15" fill="rgb(250,166,2)" fg:x="146068" fg:w="109"/><text x="68.0848%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::read(enum2$ (12,162 samples, 5.65%)</title><rect x="62.6265%" y="213" width="5.6481%" height="15" fill="rgb(242,216,29)" fg:x="134853" fg:w="12162"/><text x="62.8765%" y="223.50">emulato..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::get_word_register (838 samples, 0.39%)</title><rect x="67.8854%" y="197" width="0.3892%" height="15" fill="rgb(230,116,27)" fg:x="146177" fg:w="838"/><text x="68.1354%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::mov::register_to_operand (22,092 samples, 10.26%)</title><rect x="60.4921%" y="229" width="10.2596%" height="15" fill="rgb(228,99,48)" fg:x="130257" fg:w="22092"/><text x="60.7421%" y="239.50">emulator-f056c0..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::write(enum2$&lt;emulator::cpu::operand::Operand&gt;, emulator::cpu::Cpu*, emulator::bus::Bus*, enum2$ (5,334 samples, 2.48%)</title><rect x="68.2746%" y="213" width="2.4771%" height="15" fill="rgb(253,11,6)" fg:x="147015" fg:w="5334"/><text x="68.5246%" y="223.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::write_word_to_memory (2,661 samples, 1.24%)</title><rect x="69.5160%" y="197" width="1.2358%" height="15" fill="rgb(247,143,39)" fg:x="149688" fg:w="2661"/><text x="69.7660%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::write_word (2,661 samples, 1.24%)</title><rect x="69.5160%" y="181" width="1.2358%" height="15" fill="rgb(236,97,10)" fg:x="149688" fg:w="2661"/><text x="69.7660%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::write_byte (2,661 samples, 1.24%)</title><rect x="69.5160%" y="165" width="1.2358%" height="15" fill="rgb(233,208,19)" fg:x="149688" fg:w="2661"/><text x="69.7660%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$15::index_mut(alloc::vec::Vec (53 samples, 0.02%)</title><rect x="70.7271%" y="149" width="0.0246%" height="15" fill="rgb(216,164,2)" fg:x="152296" fg:w="53"/><text x="70.9771%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$1::index_mut(ref_mut$&lt;slice2$ (53 samples, 0.02%)</title><rect x="70.7271%" y="133" width="0.0246%" height="15" fill="rgb(220,129,5)" fg:x="152296" fg:w="53"/><text x="70.9771%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index_mut(unsigned long long, ref_mut$&lt;slice2$ (53 samples, 0.02%)</title><rect x="70.7271%" y="117" width="0.0246%" height="15" fill="rgb(242,17,10)" fg:x="152296" fg:w="53"/><text x="70.9771%" y="127.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_word_register (58 samples, 0.03%)</title><rect x="71.1390%" y="213" width="0.0269%" height="15" fill="rgb(242,107,0)" fg:x="153183" fg:w="58"/><text x="71.3890%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::set_word (53 samples, 0.02%)</title><rect x="71.1414%" y="197" width="0.0246%" height="15" fill="rgb(251,28,31)" fg:x="153188" fg:w="53"/><text x="71.3914%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (132 samples, 0.06%)</title><rect x="71.1660%" y="197" width="0.0613%" height="15" fill="rgb(233,223,10)" fg:x="153241" fg:w="132"/><text x="71.4160%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_word_from_memory (937 samples, 0.44%)</title><rect x="71.2273%" y="197" width="0.4351%" height="15" fill="rgb(215,21,27)" fg:x="153373" fg:w="937"/><text x="71.4773%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_word (937 samples, 0.44%)</title><rect x="71.2273%" y="181" width="0.4351%" height="15" fill="rgb(232,23,21)" fg:x="153373" fg:w="937"/><text x="71.4773%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (143 samples, 0.07%)</title><rect x="71.5960%" y="165" width="0.0664%" height="15" fill="rgb(244,5,23)" fg:x="154167" fg:w="143"/><text x="71.8460%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (69 samples, 0.03%)</title><rect x="71.6304%" y="149" width="0.0320%" height="15" fill="rgb(226,81,46)" fg:x="154241" fg:w="69"/><text x="71.8804%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (69 samples, 0.03%)</title><rect x="71.6304%" y="133" width="0.0320%" height="15" fill="rgb(247,70,30)" fg:x="154241" fg:w="69"/><text x="71.8804%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (69 samples, 0.03%)</title><rect x="71.6304%" y="117" width="0.0320%" height="15" fill="rgb(212,68,19)" fg:x="154241" fg:w="69"/><text x="71.8804%" y="127.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (751 samples, 0.35%)</title><rect x="71.6624%" y="197" width="0.3488%" height="15" fill="rgb(240,187,13)" fg:x="154310" fg:w="751"/><text x="71.9124%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::pop::word_register (2,756 samples, 1.28%)</title><rect x="70.7517%" y="229" width="1.2799%" height="15" fill="rgb(223,113,26)" fg:x="152349" fg:w="2756"/><text x="71.0017%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::pop::pop (1,864 samples, 0.87%)</title><rect x="71.1660%" y="213" width="0.8657%" height="15" fill="rgb(206,192,2)" fg:x="153241" fg:w="1864"/><text x="71.4160%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SegmentRegisters::get (37 samples, 0.02%)</title><rect x="72.0145%" y="197" width="0.0172%" height="15" fill="rgb(241,108,4)" fg:x="155068" fg:w="37"/><text x="72.2645%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::get_word_register (1,003 samples, 0.47%)</title><rect x="72.8439%" y="213" width="0.4658%" height="15" fill="rgb(247,173,49)" fg:x="156854" fg:w="1003"/><text x="73.0939%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::get_word (271 samples, 0.13%)</title><rect x="73.1838%" y="197" width="0.1259%" height="15" fill="rgb(224,114,35)" fg:x="157586" fg:w="271"/><text x="73.4338%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::write_word_to_memory (968 samples, 0.45%)</title><rect x="73.3115%" y="197" width="0.4495%" height="15" fill="rgb(245,159,27)" fg:x="157861" fg:w="968"/><text x="73.5615%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::write_word (968 samples, 0.45%)</title><rect x="73.3115%" y="181" width="0.4495%" height="15" fill="rgb(245,172,44)" fg:x="157861" fg:w="968"/><text x="73.5615%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::write_byte (968 samples, 0.45%)</title><rect x="73.3115%" y="165" width="0.4495%" height="15" fill="rgb(236,23,11)" fg:x="157861" fg:w="968"/><text x="73.5615%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$15::index_mut(alloc::vec::Vec (149 samples, 0.07%)</title><rect x="73.6919%" y="149" width="0.0692%" height="15" fill="rgb(205,117,38)" fg:x="158680" fg:w="149"/><text x="73.9419%" y="159.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$1::index_mut(ref_mut$&lt;slice2$ (149 samples, 0.07%)</title><rect x="73.6919%" y="133" width="0.0692%" height="15" fill="rgb(237,72,25)" fg:x="158680" fg:w="149"/><text x="73.9419%" y="143.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index_mut(unsigned long long, ref_mut$&lt;slice2$ (149 samples, 0.07%)</title><rect x="73.6919%" y="117" width="0.0692%" height="15" fill="rgb(244,70,9)" fg:x="158680" fg:w="149"/><text x="73.9419%" y="127.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (142 samples, 0.07%)</title><rect x="73.7611%" y="197" width="0.0659%" height="15" fill="rgb(217,125,39)" fg:x="158829" fg:w="142"/><text x="74.0111%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::PointerRegisters::get (140 samples, 0.07%)</title><rect x="73.8270%" y="197" width="0.0650%" height="15" fill="rgb(235,36,10)" fg:x="158971" fg:w="140"/><text x="74.0770%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::push::word_register (4,007 samples, 1.86%)</title><rect x="72.0316%" y="229" width="1.8609%" height="15" fill="rgb(251,123,47)" fg:x="155105" fg:w="4007"/><text x="72.2816%" y="239.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::push::push (1,255 samples, 0.58%)</title><rect x="73.3097%" y="213" width="0.5828%" height="15" fill="rgb(221,13,13)" fg:x="157857" fg:w="1255"/><text x="73.5597%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::execute (109,334 samples, 50.78%)</title><rect x="23.1265%" y="245" width="50.7753%" height="15" fill="rgb(238,131,9)" fg:x="49798" fg:w="109334"/><text x="23.3765%" y="255.50">emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::execute</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_byte_from_memory (5,249 samples, 2.44%)</title><rect x="76.9711%" y="229" width="2.4377%" height="15" fill="rgb(211,50,8)" fg:x="165741" fg:w="5249"/><text x="77.2211%" y="239.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (5,249 samples, 2.44%)</title><rect x="76.9711%" y="213" width="2.4377%" height="15" fill="rgb(245,182,24)" fg:x="165741" fg:w="5249"/><text x="77.2211%" y="223.50">em..</text></g><g><title>emulator-f056c06a911d6e41.exe`alloc::vec::impl$14::index(alloc::vec::Vec (4,418 samples, 2.05%)</title><rect x="77.3570%" y="197" width="2.0517%" height="15" fill="rgb(242,14,37)" fg:x="166572" fg:w="4418"/><text x="77.6070%" y="207.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$0::index(ref$&lt;slice2$ (4,418 samples, 2.05%)</title><rect x="77.3570%" y="181" width="2.0517%" height="15" fill="rgb(246,228,12)" fg:x="166572" fg:w="4418"/><text x="77.6070%" y="191.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`core::slice::index::impl$2::index(unsigned long long, ref$&lt;slice2$ (4,418 samples, 2.05%)</title><rect x="77.3570%" y="165" width="2.0517%" height="15" fill="rgb(213,55,15)" fg:x="166572" fg:w="4418"/><text x="77.6070%" y="175.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (16,534 samples, 7.68%)</title><rect x="73.9018%" y="245" width="7.6785%" height="15" fill="rgb(209,9,3)" fg:x="159132" fg:w="16534"/><text x="74.1518%" y="255.50">emulator-f0..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (4,676 samples, 2.17%)</title><rect x="79.4087%" y="229" width="2.1716%" height="15" fill="rgb(230,59,30)" fg:x="170990" fg:w="4676"/><text x="79.6587%" y="239.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::new (109 samples, 0.05%)</title><rect x="84.6217%" y="229" width="0.0506%" height="15" fill="rgb(209,121,21)" fg:x="182215" fg:w="109"/><text x="84.8717%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::AddressingMode::operand (1,712 samples, 0.80%)</title><rect x="84.6723%" y="229" width="0.7951%" height="15" fill="rgb(220,109,13)" fg:x="182324" fg:w="1712"/><text x="84.9223%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::num::impl$7::wrapping_add (156 samples, 0.07%)</title><rect x="85.8463%" y="213" width="0.0724%" height="15" fill="rgb(232,18,1)" fg:x="184852" fg:w="156"/><text x="86.0963%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::bus::Bus::read_byte_from_memory (22 samples, 0.01%)</title><rect x="85.9188%" y="213" width="0.0102%" height="15" fill="rgb(215,41,42)" fg:x="185008" fg:w="22"/><text x="86.1688%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::memory::Memory::read_byte (22 samples, 0.01%)</title><rect x="85.9188%" y="197" width="0.0102%" height="15" fill="rgb(224,123,36)" fg:x="185008" fg:w="22"/><text x="86.1688%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::fetch_byte (1,898 samples, 0.88%)</title><rect x="85.4674%" y="229" width="0.8814%" height="15" fill="rgb(240,125,3)" fg:x="184036" fg:w="1898"/><text x="85.7174%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::physical_address (904 samples, 0.42%)</title><rect x="85.9290%" y="213" width="0.4198%" height="15" fill="rgb(205,98,50)" fg:x="185030" fg:w="904"/><text x="86.1790%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operand::impl$13::add(enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$ (1,732 samples, 0.80%)</title><rect x="88.6927%" y="213" width="0.8044%" height="15" fill="rgb(205,185,37)" fg:x="190981" fg:w="1732"/><text x="88.9427%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_flag (3,649 samples, 1.69%)</title><rect x="90.3283%" y="197" width="1.6946%" height="15" fill="rgb(238,207,15)" fg:x="194503" fg:w="3649"/><text x="90.5783%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`core::convert::num::impl$53::from (1,439 samples, 0.67%)</title><rect x="91.3546%" y="181" width="0.6683%" height="15" fill="rgb(213,199,42)" fg:x="196713" fg:w="1439"/><text x="91.6046%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_flag (2,384 samples, 1.11%)</title><rect x="92.2653%" y="181" width="1.1071%" height="15" fill="rgb(235,201,11)" fg:x="198674" fg:w="2384"/><text x="92.5153%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::OperandValue&gt;::as_word(enum2$ (93 samples, 0.04%)</title><rect x="93.3293%" y="165" width="0.0432%" height="15" fill="rgb(207,46,11)" fg:x="200965" fg:w="93"/><text x="93.5793%" y="175.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::flag::update_result_flags(emulator::cpu::Cpu*, enum2$ (4,355 samples, 2.02%)</title><rect x="92.0229%" y="197" width="2.0225%" height="15" fill="rgb(241,35,35)" fg:x="198152" fg:w="4355"/><text x="92.2729%" y="207.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::OperandValue&gt;::is_negative(enum2$ (1,449 samples, 0.67%)</title><rect x="93.3725%" y="181" width="0.6729%" height="15" fill="rgb(243,32,47)" fg:x="201058" fg:w="1449"/><text x="93.6225%" y="191.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::OperandValue&gt;::as_word(enum2$ (761 samples, 0.35%)</title><rect x="94.0454%" y="197" width="0.3534%" height="15" fill="rgb(247,202,23)" fg:x="202507" fg:w="761"/><text x="94.2954%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::add::add(emulator::cpu::Cpu*, enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$ (20,871 samples, 9.69%)</title><rect x="86.3488%" y="229" width="9.6926%" height="15" fill="rgb(219,102,11)" fg:x="185934" fg:w="20871"/><text x="86.5988%" y="239.50">emulator-f056c..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::add::update_add_flags(emulator::cpu::Cpu*, enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$ (14,092 samples, 6.54%)</title><rect x="89.4970%" y="213" width="6.5444%" height="15" fill="rgb(243,110,44)" fg:x="192713" fg:w="14092"/><text x="89.7470%" y="223.50">emulator-..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::OperandValue&gt;::is_negative(enum2$ (3,537 samples, 1.64%)</title><rect x="94.3988%" y="197" width="1.6426%" height="15" fill="rgb(222,74,54)" fg:x="203268" fg:w="3537"/><text x="94.6488%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::read(enum2$ (6,851 samples, 3.18%)</title><rect x="96.0414%" y="229" width="3.1816%" height="15" fill="rgb(216,99,12)" fg:x="206805" fg:w="6851"/><text x="96.2914%" y="239.50">emu..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::get_word_register (4,405 samples, 2.05%)</title><rect x="97.1773%" y="213" width="2.0457%" height="15" fill="rgb(226,22,26)" fg:x="209251" fg:w="4405"/><text x="97.4273%" y="223.50">e..</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::get_word (3,490 samples, 1.62%)</title><rect x="97.6023%" y="197" width="1.6208%" height="15" fill="rgb(217,163,10)" fg:x="210166" fg:w="3490"/><text x="97.8523%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::machine::Machine::step (202,160 samples, 93.88%)</title><rect x="6.0851%" y="277" width="93.8842%" height="15" fill="rgb(213,25,53)" fg:x="13103" fg:w="202160"/><text x="6.3351%" y="287.50">emulator-f056c06a911d6e41.exe`emulator::machine::Machine::step</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::step (190,503 samples, 88.47%)</title><rect x="11.4987%" y="261" width="88.4707%" height="15" fill="rgb(252,105,26)" fg:x="24760" fg:w="190503"/><text x="11.7487%" y="271.50">emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::step</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::operation::register_operand_operation(emulator::cpu::Cpu*, emulator::bus::Bus*, emulator::cpu::operand::OperandSize, emulator::cpu::operation::OperationDirection, enum2$&lt;emulator::cpu::operand::OperandValue&gt; (*)(emulator::cpu::Cpu*, enum2$&lt;emulator::cpu::operand::OperandValue&gt;, enum2$ (39,597 samples, 18.39%)</title><rect x="81.5803%" y="245" width="18.3891%" height="15" fill="rgb(220,39,43)" fg:x="175666" fg:w="39597"/><text x="81.8303%" y="255.50">emulator-f056c06a911d6e41.exe..</text></g><g><title>emulator-f056c06a911d6e41.exe`enum2$&lt;emulator::cpu::operand::Operand&gt;::write(enum2$&lt;emulator::cpu::operand::Operand&gt;, emulator::cpu::Cpu*, emulator::bus::Bus*, enum2$ (1,607 samples, 0.75%)</title><rect x="99.2230%" y="229" width="0.7463%" height="15" fill="rgb(229,68,48)" fg:x="213656" fg:w="1607"/><text x="99.4730%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::Cpu::set_word_register (1,242 samples, 0.58%)</title><rect x="99.3926%" y="213" width="0.5768%" height="15" fill="rgb(252,8,32)" fg:x="214021" fg:w="1242"/><text x="99.6426%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::cpu::register::SharedRegisters::set_word (133 samples, 0.06%)</title><rect x="99.9076%" y="197" width="0.0618%" height="15" fill="rgb(223,20,43)" fg:x="215130" fg:w="133"/><text x="100.1576%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`std::time::Instant::now (43 samples, 0.02%)</title><rect x="99.9693%" y="261" width="0.0200%" height="15" fill="rgb(229,81,49)" fg:x="215263" fg:w="43"/><text x="100.2193%" y="271.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`std::sys::time::windows::Instant::now (41 samples, 0.02%)</title><rect x="99.9703%" y="245" width="0.0190%" height="15" fill="rgb(236,28,36)" fg:x="215265" fg:w="41"/><text x="100.2203%" y="255.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`std::sys::pal::windows::time::perf_counter::now (31 samples, 0.01%)</title><rect x="99.9749%" y="229" width="0.0144%" height="15" fill="rgb(249,185,26)" fg:x="215275" fg:w="31"/><text x="100.2249%" y="239.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`std::sys::pal::windows::cvt (31 samples, 0.01%)</title><rect x="99.9749%" y="213" width="0.0144%" height="15" fill="rgb(249,174,33)" fg:x="215275" fg:w="31"/><text x="100.2249%" y="223.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`std::sys::pal::windows::impl$3::is_zero (31 samples, 0.01%)</title><rect x="99.9749%" y="197" width="0.0144%" height="15" fill="rgb(233,201,37)" fg:x="215275" fg:w="31"/><text x="100.2249%" y="207.50"></text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::measure (215,289 samples, 99.98%)</title><rect x="0.0088%" y="293" width="99.9814%" height="15" fill="rgb(221,78,26)" fg:x="19" fg:w="215289"/><text x="0.2588%" y="303.50">emulator-f056c06a911d6e41.exe`emulator::measure</text></g><g><title>emulator-f056c06a911d6e41.exe`std::time::Instant::elapsed (45 samples, 0.02%)</title><rect x="99.9693%" y="277" width="0.0209%" height="15" fill="rgb(250,127,30)" fg:x="215263" fg:w="45"/><text x="100.2193%" y="287.50"></text></g><g><title>`0x7FF945D9CC91 (215,313 samples, 99.99%)</title><rect x="0.0005%" y="421" width="99.9926%" height="15" fill="rgb(230,49,44)" fg:x="1" fg:w="215313"/><text x="0.2505%" y="431.50">`0x7FF945D9CC91</text></g><g><title>`0x7FF945C57374 (215,313 samples, 99.99%)</title><rect x="0.0005%" y="405" width="99.9926%" height="15" fill="rgb(229,67,23)" fg:x="1" fg:w="215313"/><text x="0.2505%" y="415.50">`0x7FF945C57374</text></g><g><title>emulator-f056c06a911d6e41.exe`__scrt_common_main_seh() (215,308 samples, 99.99%)</title><rect x="0.0028%" y="389" width="99.9902%" height="15" fill="rgb(249,83,47)" fg:x="6" fg:w="215308"/><text x="0.2528%" y="399.50">emulator-f056c06a911d6e41.exe`__scrt_common_main_seh()</text></g><g><title>emulator-f056c06a911d6e41.exe`invoke_main() (215,301 samples, 99.99%)</title><rect x="0.0060%" y="373" width="99.9870%" height="15" fill="rgb(215,43,3)" fg:x="13" fg:w="215301"/><text x="0.2560%" y="383.50">emulator-f056c06a911d6e41.exe`invoke_main()</text></g><g><title>emulator-f056c06a911d6e41.exe`main (215,301 samples, 99.99%)</title><rect x="0.0060%" y="357" width="99.9870%" height="15" fill="rgb(238,154,13)" fg:x="13" fg:w="215301"/><text x="0.2560%" y="367.50">emulator-f056c06a911d6e41.exe`main</text></g><g><title>emulator-f056c06a911d6e41.exe`std::sys::backtrace::__rust_begin_short_backtrace&lt;void (*)(),tuple$&lt;&gt; &gt;(void (*) (215,300 samples, 99.99%)</title><rect x="0.0065%" y="341" width="99.9865%" height="15" fill="rgb(219,56,2)" fg:x="14" fg:w="215300"/><text x="0.2565%" y="351.50">emulator-f056c06a911d6e41.exe`std::sys::backtrace::__rust_begin_short_backtrace&lt;void (*)(),tuple$&lt;&gt; &gt;(void (*)</text></g><g><title>emulator-f056c06a911d6e41.exe`core::ops::function::FnOnce::call_once(void (*) (215,300 samples, 99.99%)</title><rect x="0.0065%" y="325" width="99.9865%" height="15" fill="rgb(233,0,4)" fg:x="14" fg:w="215300"/><text x="0.2565%" y="335.50">emulator-f056c06a911d6e41.exe`core::ops::function::FnOnce::call_once(void (*)</text></g><g><title>emulator-f056c06a911d6e41.exe`emulator::main (215,300 samples, 99.99%)</title><rect x="0.0065%" y="309" width="99.9865%" height="15" fill="rgb(235,30,7)" fg:x="14" fg:w="215300"/><text x="0.2565%" y="319.50">emulator-f056c06a911d6e41.exe`emulator::main</text></g><g><title>all (215,329 samples, 100%)</title><rect x="0.0000%" y="437" width="100.0000%" height="15" fill="rgb(250,79,13)" fg:x="0" fg:w="215329"/><text x="0.2500%" y="447.50"></text></g></svg></svg>

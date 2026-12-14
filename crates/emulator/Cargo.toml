@@ -5,4 +5,5 @@ version = "0.0.1"
 
 [dependencies]
 emulator-core.workspace = true
-gpui-kit = "0.13.0"
+emulator-app.workspace = true
+async-channel = "2"

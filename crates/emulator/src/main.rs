@@ -1,6 +1,5 @@
-mod keyboard;
-pub mod gui;
-
+use emulator_app::command::Command;
+use emulator_app::event::Event;
 use emulator_core::bus::Bus;
 use emulator_core::controller::floppy_disk::FloppyDiskController;
 use emulator_core::controller::interrupt::ProgrammableInterruptController;
@@ -12,19 +11,26 @@ use emulator_core::machine::Machine;
 use emulator_core::memory::Memory;
 use emulator_core::video::{AdapterKind, VideoAdapter};
 use std::path::Path;
+use std::process::exit;
 use std::sync::mpsc;
 use std::thread;
 use std::thread::JoinHandle;
-
-pub enum Commands {
-    ScanCode(u8),
-}
 
 fn main() {
     let memory = Memory::new();
     let pic = ProgrammableInterruptController::new();
     let video_adapter = VideoAdapter::new(AdapterKind::Monochrome);
-    let serial = Serial::new();
+
+    let (event_sender, event_receiver) = async_channel::unbounded::<Event>();
+
+    let serial = Serial::with_output_handler({
+        let event_sender = event_sender.clone();
+
+        move |value| {
+            event_sender.try_send(Event::SerialOutput(value)).unwrap();
+        }
+    });
+
     let timer = ProgrammableIntervalTimer::new();
     let keyboard_controller = KeyboardController::new();
     let floppy_disk_controller = FloppyDiskController::new();
@@ -48,26 +54,30 @@ fn main() {
     let bios_image_path = Path::new("resources/bios.bin");
     machine.initialize(bios_image_path);
 
-    let (emulator_thread_sender, _emulator_thread_handle) = run_emulation_loop(machine);
+    let (command_sender, _thread_handle) = run_emulation_loop(machine);
 
-    gui::create_window(emulator_thread_sender);
+    emulator_app::initialize(command_sender, event_receiver);
 }
 
-pub fn run_emulation_loop(mut machine: Machine) -> (mpsc::Sender<Commands>, JoinHandle<()>) {
-    const BATCH_SIZE: usize = 128;
+pub fn run_emulation_loop(mut machine: Machine) -> (mpsc::Sender<Command>, JoinHandle<()>) {
+    const BATCH_SIZE: usize = 512;
 
-    let (sender, receiver) = mpsc::channel::<Commands>();
+    let (sender, receiver) = mpsc::channel::<Command>();
 
     let handle = thread::spawn(move || {
         loop {
             for command in receiver.try_iter() {
                 match command {
-                    Commands::ScanCode(code) => machine.push_scan_code(code),
+                    Command::ScanCode(code) => machine.push_scan_code(code),
+                    Command::Quit => {
+                        //TODO graceful machine shutdown
+                        exit(0);
+                    }
                 }
             }
 
             for _ in 0..=BATCH_SIZE {
-            machine.step();
+                machine.step();
             }
         }
     });
