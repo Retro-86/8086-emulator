@@ -12,6 +12,7 @@ edition = "2024"
 [workspace.dependencies]
 emulator-core = { path = "crates/emulator-core" }
 emulator-app = { path = "crates/emulator-app" }
+async-broadcast = "0.7"
 
 [profile.release]
 opt-level = "z"

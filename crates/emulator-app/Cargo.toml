@@ -5,5 +5,5 @@ edition.workspace = true
 
 [dependencies]
 emulator-core.workspace = true
-gpui-kit = "0.13.0"
-async-channel = "2"
+gpui-kit = "1"
+async-broadcast.workspace = true

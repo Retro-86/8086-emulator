@@ -6,4 +6,3 @@ version = "0.0.1"
 [dependencies]
 emulator-core.workspace = true
 emulator-app.workspace = true
-async-channel = "2"

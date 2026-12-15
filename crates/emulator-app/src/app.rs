@@ -1,17 +1,16 @@
+use crate::actions::{Pause, PowerOff, PowerOn, Quit, Reset, Resume};
 use crate::command::{Command, EmulatorHandle};
-use crate::event::{Event, EventHandler};
+use crate::event::EventBus;
 use crate::workspace::Workspace;
-use gpui_kit::base::async_util::Receiver;
 use gpui_kit::{
-    AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, TaskExt,
-    Window, WindowBounds, WindowOptions, application, assets, div, init, open_window, point, px,
-    size,
+    AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, TaskExt, Window, WindowBounds, WindowOptions, application, assets, div, init,
+    open_window, point, px, size,
 };
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{SendError, Sender};
 
 struct Application {
     emulator_handle: EmulatorHandle,
-    _event_handler: EventHandler,
     workspace: Entity<Workspace>,
 }
 
@@ -20,34 +19,62 @@ impl Application {
         window: &mut Window,
         context: &mut Context<Application>,
         emulator_handle: EmulatorHandle,
-        event_receiver: Receiver<Event>,
+        event_bus: EventBus,
     ) -> Self {
-        let workspace =
-            context.new(|context| Workspace::new(window, context, emulator_handle.clone()));
+        let workspace_emulator_handle = emulator_handle.clone();
+        let workspace = context.new(move |context| {
+            Workspace::new(
+                window,
+                context,
+                workspace_emulator_handle.clone(),
+                event_bus,
+            )
+        });
 
-        let event_handler = EventHandler::new(event_receiver, &workspace, context);
+        let _ = emulator_handle.power_on();
 
         Self {
             emulator_handle,
-            _event_handler: event_handler,
             workspace,
         }
+    }
+
+    fn emulator_action<A: 'static>(
+        run: fn(&EmulatorHandle) -> Result<(), SendError<Command>>,
+    ) -> impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static {
+        move |this, _, _, _| {
+            if let Err(error) = run(&this.emulator_handle) {
+                eprintln!("{error}");
+            }
+        }
+    }
+
+    fn quit(&self, context: &mut Context<Application>) {
+        self.emulator_handle.quit().unwrap();
+        context.quit()
     }
 }
 
 impl Render for Application {
-    fn render(&mut self, _window: &mut Window, _context: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().overflow_hidden().child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(self.workspace.clone()),
-        )
+    fn render(&mut self, _window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("application")
+            .size_full()
+            .flex()
+            .flex_col()
+            .on_action(context.listener(Self::emulator_action::<PowerOn>(EmulatorHandle::power_on)))
+            .on_action(
+                context.listener(Self::emulator_action::<PowerOff>(EmulatorHandle::power_off)),
+            )
+            .on_action(context.listener(Self::emulator_action::<Resume>(EmulatorHandle::resume)))
+            .on_action(context.listener(Self::emulator_action::<Pause>(EmulatorHandle::pause)))
+            .on_action(context.listener(Self::emulator_action::<Reset>(EmulatorHandle::reset)))
+            .on_action(context.listener(|this, _: &Quit, _, context| this.quit(context)))
+            .child(self.workspace.clone())
     }
 }
 
-pub fn initialize(command_sender: Sender<Command>, event_receiver: Receiver<Event>) {
+pub fn initialize(command_sender: Sender<Command>, event_bus: EventBus) {
     application()
         .with_assets(assets::Assets)
         .run(move |context| {
@@ -64,7 +91,7 @@ pub fn initialize(command_sender: Sender<Command>, event_receiver: Receiver<Even
                 context.new(|context| {
                     let emulator_handle = EmulatorHandle::new(command_sender);
 
-                    Application::new(window, context, emulator_handle, event_receiver)
+                    Application::new(window, context, emulator_handle, event_bus)
                 })
             })
             .detach_and_log_err(context);

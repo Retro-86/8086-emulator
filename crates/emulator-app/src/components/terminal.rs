@@ -167,29 +167,23 @@ impl Buffer {
                 self.cursor.x = 0;
                 self.wrap_pending = false;
             }
-
             b'\n' => {
                 self.wrap_pending = false;
                 self.line_feed();
             }
-
             0x08 => {
                 self.wrap_pending = false;
                 self.cursor.x = self.cursor.x.saturating_sub(1);
             }
-
             b'\t' => {
                 self.wrap_pending = false;
 
                 let next_tab = (self.cursor.x / 8 + 1) * 8;
-
                 self.cursor.x = next_tab.min(self.columns - 1);
             }
-
             0x20..=0x7E | 0x80..=0xFF => {
                 self.write_character(byte);
             }
-
             _ => {}
         }
     }
@@ -208,7 +202,6 @@ impl Buffer {
         }
 
         let offset = self.offset(self.cursor.x, self.cursor.y);
-
         self.cells[offset].character = character;
 
         if self.cursor.x + 1 < self.columns {
@@ -290,9 +283,7 @@ impl Render for Terminal {
                 }
 
                 let new_columns = (width / cell_width).floor() as usize;
-
                 let new_rows = (height / LINE_HEIGHT).floor() as usize;
-
                 if columns == new_columns && rows == new_rows {
                     return;
                 }

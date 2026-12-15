@@ -1,10 +1,12 @@
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render, Styled, Window, div,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render, Styled, Task, Window,
+    div,
 };
 
 use crate::command::EmulatorHandle;
 use crate::components::terminal::Terminal;
+use crate::event::{Event, EventBus};
 use emulator_core::controller::keyboard::ascii_to_scan_code;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 
@@ -12,31 +14,50 @@ pub struct SerialPanel {
     terminal: Entity<Terminal>,
     emulator_handle: EmulatorHandle,
     focus_handle: FocusHandle,
+
+    _event_task: Task<()>,
 }
 
 impl SerialPanel {
-    pub fn new(context: &mut Context<Self>, emulator_handle: EmulatorHandle) -> Self {
+    pub fn new(
+        context: &mut Context<Self>,
+        emulator_handle: EmulatorHandle,
+        event_bus: &EventBus,
+    ) -> Self {
         let terminal = context.new(|_| Terminal::new(80, 25));
+
+        let mut subscription = event_bus.subscribe();
+        let event_task = context.spawn(async move |this, context| {
+            while let Ok(event) = subscription.recv().await {
+                if let Event::SerialOutput(byte) = event {
+                    if this
+                        .update(context, |panel, context| {
+                            panel.write(byte, context);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
 
         Self {
             terminal,
             emulator_handle,
             focus_handle: context.focus_handle(),
+            _event_task: event_task,
         }
     }
 
-    pub fn append(&mut self, text: &str, context: &mut Context<Self>) {
-        self.write_bytes(text.as_bytes(), context);
+    pub fn write(&mut self, value: u8, context: &mut Context<Self>) {
+        self.write_bytes(&[value], context);
     }
 
     pub fn write_bytes(&mut self, bytes: &[u8], context: &mut Context<Self>) {
         self.terminal.update(context, |terminal, context| {
             terminal.write(bytes, context);
         });
-    }
-
-    pub fn write(&mut self, value: u8, context: &mut Context<Self>) {
-        self.write_bytes(&[value], context);
     }
 
     pub fn clear(&mut self, context: &mut Context<Self>) {

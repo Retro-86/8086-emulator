@@ -23,9 +23,6 @@ fn simple_test() {
 
     println!("{:x}", memory.read_word(7));
 
-    let pic = ProgrammableInterruptController::new();
-    let video_adapter = VideoAdapter::new(AdapterKind::Monochrome);
-
     let bus = Bus::new(
         memory,
         ProgrammableInterruptController::new(),

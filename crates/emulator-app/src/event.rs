@@ -1,48 +1,39 @@
-use crate::workspace::Workspace;
-use async_channel::Receiver;
-use gpui_kit::{App, Entity, Task};
+use async_broadcast::{InactiveReceiver, Receiver, Sender, TrySendError, broadcast};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineState {
+    PoweredOff,
+    Running,
+    Paused,
+}
+#[derive(Debug, Clone)]
 pub enum Event {
     SerialOutput(u8),
+    MachineStateChanged(MachineState),
+    Error(String),
 }
 
-pub struct EventHandler {
-    _task: Task<()>,
+#[derive(Clone)]
+pub struct EventBus {
+    sender: Sender<Event>,
+    _receiver: InactiveReceiver<Event>,
 }
 
-impl EventHandler {
-    pub fn new(
-        receiver: Receiver<Event>,
-        workspace: &Entity<Workspace>,
-        context: &mut App,
-    ) -> Self {
-        let workspace = workspace.downgrade();
+impl EventBus {
+    pub fn new(capacity: usize) -> Self {
+        let (sender, receiver) = broadcast(capacity);
 
-        let task = context.spawn(async move |context| {
-            while let Ok(event) = receiver.recv().await {
-                let result = workspace.update(context, |workspace, context| {
-                    Self::handle_event(event, workspace, context);
-                });
-
-                if result.is_err() {
-                    break;
-                }
-            }
-        });
-
-        Self { _task: task }
+        Self {
+            sender,
+            _receiver: receiver.deactivate(),
+        }
     }
 
-    fn handle_event(
-        event: Event,
-        workspace: &mut Workspace,
-        context: &mut gpui_kit::Context<Workspace>,
-    ) {
-        match event {
-            Event::SerialOutput(byte) => {
-                workspace.write_serial(byte, context);
-            }
-        }
+    pub fn publish(&self, event: Event) -> Result<(), TrySendError<Event>> {
+        self.sender.try_broadcast(event).map(|_| ())
+    }
+
+    pub fn subscribe(&self) -> Receiver<Event> {
+        self.sender.new_receiver()
     }
 }
