@@ -1,7 +1,6 @@
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render, Styled, Task, Window,
-    div,
+    IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, Styled, Task, Window, div,
 };
 
 use crate::command::EmulatorHandle;
@@ -13,7 +12,6 @@ use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 pub struct SerialPanel {
     terminal: Entity<Terminal>,
     emulator_handle: EmulatorHandle,
-    focus_handle: FocusHandle,
 
     _event_task: Task<()>,
 }
@@ -24,7 +22,7 @@ impl SerialPanel {
         emulator_handle: EmulatorHandle,
         event_bus: &EventBus,
     ) -> Self {
-        let terminal = context.new(|_| Terminal::new(80, 25));
+        let terminal = context.new(Terminal::new);
 
         let mut subscription = event_bus.subscribe();
         let event_task = context.spawn(async move |this, context| {
@@ -45,7 +43,6 @@ impl SerialPanel {
         Self {
             terminal,
             emulator_handle,
-            focus_handle: context.focus_handle(),
             _event_task: event_task,
         }
     }
@@ -80,22 +77,13 @@ impl SerialPanel {
             context.stop_propagation();
         }
     }
-
-    fn on_mouse_down(
-        &mut self,
-        _event: &gpui_kit::MouseDownEvent,
-        window: &mut Window,
-        context: &mut Context<Self>,
-    ) {
-        self.focus_handle.focus(window, context);
-    }
 }
 
 impl EventEmitter<PanelEvent> for SerialPanel {}
 
 impl Focusable for SerialPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, context: &App) -> FocusHandle {
+        self.terminal.read(context).focus_handle(context)
     }
 }
 
@@ -127,9 +115,7 @@ impl Render for SerialPanel {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .track_focus(&self.focus_handle)
             .on_key_down(context.listener(Self::on_key_down))
-            .on_mouse_down(MouseButton::Left, context.listener(Self::on_mouse_down))
             .child(self.terminal.clone())
     }
 }
