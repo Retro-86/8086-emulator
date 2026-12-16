@@ -2,7 +2,10 @@ use crate::command::EmulatorHandle;
 use crate::event::EventBus;
 use crate::panels::DisplayPanel;
 use crate::panels::serial::SerialPanel;
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::dock::{DockArea, DockLayout, DockPlacement, DockSkin, panel_handle};
+use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
@@ -14,6 +17,8 @@ pub struct Workspace {
 
     dock_area: Entity<DockArea>,
     dock_skin: Rc<DockSkin>,
+
+    menu_bar: Entity<AppMenuBar>,
 }
 
 impl Workspace {
@@ -40,17 +45,26 @@ impl Workspace {
             area.set_dock_collapsible(DockPlacement::Bottom, true, window, context);
         });
 
+        let menu_bar = AppMenuBar::new(context);
+
         Self {
             emulator_handle,
             event_bus,
             dock_area,
             dock_skin,
+            menu_bar,
         }
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, _context: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.dock_area.clone())
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(TitleBar::new().child(self.menu_bar.clone()))
+            .child(self.dock_area.clone())
+            .child(StatusBar::new().left("left").child("center").right("right"))
     }
 }

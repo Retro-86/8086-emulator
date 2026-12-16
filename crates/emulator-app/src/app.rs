@@ -1,6 +1,7 @@
-use crate::actions::{Pause, PowerOff, PowerOn, Quit, Reset, Resume};
+use crate::actions::{emulator, application};
 use crate::command::{Command, EmulatorHandle};
 use crate::event::EventBus;
+use crate::menu;
 use crate::workspace::Workspace;
 use gpui_kit::{
     AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -21,6 +22,8 @@ impl Application {
         emulator_handle: EmulatorHandle,
         event_bus: EventBus,
     ) -> Self {
+        menu::initialize(context);
+
         let workspace_emulator_handle = emulator_handle.clone();
         let workspace = context.new(move |context| {
             Workspace::new(
@@ -62,14 +65,14 @@ impl Render for Application {
             .size_full()
             .flex()
             .flex_col()
-            .on_action(context.listener(Self::emulator_action::<PowerOn>(EmulatorHandle::power_on)))
+            .on_action(context.listener(Self::emulator_action::<emulator::PowerOn>(EmulatorHandle::power_on)))
             .on_action(
-                context.listener(Self::emulator_action::<PowerOff>(EmulatorHandle::power_off)),
+                context.listener(Self::emulator_action::<emulator::PowerOff>(EmulatorHandle::power_off)),
             )
-            .on_action(context.listener(Self::emulator_action::<Resume>(EmulatorHandle::resume)))
-            .on_action(context.listener(Self::emulator_action::<Pause>(EmulatorHandle::pause)))
-            .on_action(context.listener(Self::emulator_action::<Reset>(EmulatorHandle::reset)))
-            .on_action(context.listener(|this, _: &Quit, _, context| this.quit(context)))
+            .on_action(context.listener(Self::emulator_action::<emulator::Resume>(EmulatorHandle::resume)))
+            .on_action(context.listener(Self::emulator_action::<emulator::Pause>(EmulatorHandle::pause)))
+            .on_action(context.listener(Self::emulator_action::<emulator::Reset>(EmulatorHandle::reset)))
+            .on_action(context.listener(|this, _: &application::Quit, _, context| this.quit(context)))
             .child(self.workspace.clone())
     }
 }
@@ -86,6 +89,10 @@ pub fn initialize(command_sender: Sender<Command>, event_bus: EventBus) {
                 origin: point(px(100.0), px(100.0)),
                 size: size(px(640.0), px(480.0)),
             }));
+
+            if let Some(titlebar) = window_options.titlebar.as_mut() {
+                titlebar.appears_transparent = true;
+            }
 
             open_window(window_options, context, move |window, context| {
                 context.new(|context| {
