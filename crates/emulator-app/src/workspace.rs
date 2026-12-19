@@ -1,4 +1,5 @@
 use crate::command::EmulatorHandle;
+use crate::components::state_indicator::MachineStateIndicator;
 use crate::event::EventBus;
 use crate::panels::DisplayPanel;
 use crate::panels::serial::SerialPanel;
@@ -19,6 +20,7 @@ pub struct Workspace {
     dock_skin: Rc<DockSkin>,
 
     menu_bar: Entity<AppMenuBar>,
+    machine_state_indicator: Entity<MachineStateIndicator>,
 }
 
 impl Workspace {
@@ -47,12 +49,16 @@ impl Workspace {
 
         let menu_bar = AppMenuBar::new(context);
 
+        let machine_state_indicator =
+            context.new(|context| MachineStateIndicator::new(context, event_bus.clone()));
+
         Self {
             emulator_handle,
             event_bus,
             dock_area,
             dock_skin,
             menu_bar,
+            machine_state_indicator,
         }
     }
 }
@@ -65,6 +71,11 @@ impl Render for Workspace {
             .size_full()
             .child(TitleBar::new().child(self.menu_bar.clone()))
             .child(self.dock_area.clone())
-            .child(StatusBar::new().left("left").child("center").right("right"))
+            .child(
+                StatusBar::new()
+                    .left("left")
+                    .child("center")
+                    .right(self.machine_state_indicator.clone()),
+            )
     }
 }
